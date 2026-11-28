@@ -7,12 +7,16 @@ on CPU-only CI.
 from __future__ import annotations
 
 import importlib.util
+import sys
+from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.nn.functional as F
 
 from pylate.scores import (
+    _flash_backend,
+    colbert,
     colbert_kd_scores,
     colbert_scores,
     colbert_scores_pairwise,
@@ -25,6 +29,50 @@ requires_flash = pytest.mark.skipif(
     not (_FLASH_INSTALLED and _HAS_CUDA),
     reason="requires CUDA + flash-maxsim",
 )
+
+
+@pytest.mark.parametrize("score", [colbert_scores, colbert_kd_scores])
+@pytest.mark.parametrize("mask_kind", ["queries", "documents"])
+def test_flash_rejects_non_prefix_masks(monkeypatch, score, mask_kind):
+    def unexpected_kernel(*args, **kwargs):
+        pytest.fail("a prefix-only kernel must not receive a mask with holes")
+
+    # Exercise dispatch and mask handling on CPU without running a CUDA kernel.
+    monkeypatch.setattr(colbert, "_try_flash", lambda backend, *_: backend != "torch")
+    monkeypatch.setattr(_flash_backend, "_inputs_supported", lambda *_: True)
+    monkeypatch.setitem(
+        sys.modules,
+        "flash_maxsim",
+        SimpleNamespace(
+            flash_maxsim_batched=unexpected_kernel,
+            flash_maxsim_batched_train=unexpected_kernel,
+        ),
+    )
+    queries = torch.tensor([[[1.0], [2.0], [3.0]]])
+    documents = torch.tensor([[[1.0], [8.0], [4.0]]])
+    mask = torch.tensor([[True, False, True]])
+    if score is colbert_kd_scores:
+        documents = documents.unsqueeze(0)
+    if mask_kind == "documents" and score is colbert_kd_scores:
+        mask = mask.unsqueeze(0)
+    masks = {f"{mask_kind}_mask": mask}
+
+    with pytest.raises(_flash_backend.FlashUnsupported, match="prefix"):
+        score(queries, documents, **masks, backend="flash")
+
+    expected = score(queries, documents, **masks, backend="torch")
+    torch.testing.assert_close(
+        score(queries, documents, **masks, backend="auto"), expected
+    )
+
+
+def test_flash_prefix_mask_lengths_are_exact():
+    mask = torch.ones((2, 365), dtype=torch.bfloat16)
+    mask[1, 300:] = 0
+    torch.testing.assert_close(
+        _flash_backend._mask_to_lengths(mask),
+        torch.tensor([365, 300], dtype=torch.int32),
+    )
 
 
 def _norm(shape, dtype=torch.float16, device="cuda"):

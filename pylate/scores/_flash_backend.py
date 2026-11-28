@@ -74,10 +74,12 @@ def is_available() -> bool:
 
 
 def _mask_to_lengths(mask: Optional[torch.Tensor]) -> Optional[torch.Tensor]:
-    """Convert a [..., L] 0/1 mask to a [...] int32 length tensor. Returns
-    None if `mask` is None."""
+    """Convert a prefix mask to int32 lengths, or return None for no mask."""
     if mask is None:
         return None
+    # A length can only describe a contiguous prefix of kept tokens.
+    if (mask[..., 1:] > mask[..., :-1]).any():
+        raise FlashUnsupported("flash backend requires prefix masks")
     # mask is 0/1 but may be bf16/fp16: summing in that dtype rounds wrong
     # (bf16 represents integers exactly only up to 256, so a 365-token row
     # sums to 364). Force exact integer accumulation with dtype=int64.
@@ -178,10 +180,9 @@ def colbert_kd_scores_flash(
 
     q_lens = _mask_to_lengths(queries_mask)
     # documents_mask is [Nq, B, Ld] in KD path — flatten to [Nq*B] lengths.
-    d_lens = None
-    if documents_mask is not None:
-        Nq, B, Ld = documents_mask.shape
-        d_lens = documents_mask.sum(dim=-1).reshape(Nq * B).to(torch.int32).contiguous()
+    d_lens = _mask_to_lengths(documents_mask)
+    if d_lens is not None:
+        d_lens = d_lens.flatten()
 
     Q_bucketed, q_lens_bucketed = _bucket_lq(queries_embeddings, q_lens)
 
