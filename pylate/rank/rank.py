@@ -117,6 +117,10 @@ def rerank(
     for query_embeddings, query_documents_ids, query_documents_embeddings in zip(
         queries_embeddings, documents_ids, documents_embeddings
     ):
+        if len(query_documents_ids) == 0 and len(query_documents_embeddings) == 0:
+            results.append([])
+            continue
+
         query_embeddings = func_convert_to_tensor(query_embeddings)
 
         query_documents_embeddings = [
