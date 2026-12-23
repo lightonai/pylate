@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from functools import partial
 from typing import Callable, Iterable, Optional
 
@@ -44,6 +44,38 @@ class RandContext:
         self._fork = None
 
 
+def _capture_autocast_states(
+    sentence_features: Iterable[dict[str, Tensor]],
+) -> list[tuple[str, torch.dtype, bool]]:
+    """Capture the autocast state for each device type in the inputs.
+
+    The backward hook runs after the caller's autocast context has exited, so
+    the recomputed forward would otherwise run in a different precision than
+    the cached embeddings and their gradients.
+    """
+    device_types = {
+        tensor.device.type
+        for sentence_feature in sentence_features
+        for tensor in sentence_feature.values()
+        if isinstance(tensor, Tensor)
+    }
+    states = []
+    for device_type in sorted(device_types):
+        try:
+            enabled = torch.is_autocast_enabled(device_type)
+        except (RuntimeError, TypeError):
+            continue
+        if enabled:
+            states.append(
+                (
+                    device_type,
+                    torch.get_autocast_dtype(device_type),
+                    torch.is_autocast_cache_enabled(),
+                )
+            )
+    return states
+
+
 def _backward_hook(
     grad_output: Tensor,
     sentence_features: Iterable[dict[str, Tensor]],
@@ -54,7 +86,16 @@ def _backward_hook(
     """
     assert loss_obj.cache is not None
     assert loss_obj.random_states is not None
-    with torch.enable_grad():
+    with ExitStack() as stack:
+        for device_type, dtype, cache_enabled in loss_obj.autocast_states:
+            stack.enter_context(
+                torch.autocast(
+                    device_type=device_type,
+                    dtype=dtype,
+                    cache_enabled=cache_enabled,
+                )
+            )
+        stack.enter_context(torch.enable_grad())
         for sentence_feature, grad, random_states in zip(
             sentence_features, loss_obj.cache, loss_obj.random_states
         ):
@@ -165,6 +206,8 @@ class CachedContrastive(nn.Module):
         self.cache: list[list[Tensor]] | None = None
         # Will hold random states for each chunk, so we can re-run the embedding pass with grads
         self.random_states: list[list[RandContext]] | None = None
+        # Autocast state of the forward pass, replayed by the backward hook
+        self.autocast_states: list[tuple[str, torch.dtype, bool]] = []
 
     def embed_minibatch(
         self,
@@ -343,6 +386,7 @@ class CachedContrastive(nn.Module):
         labels
             The labels for the contrastive loss. Not used in this implementation, but kept for compatibility with Trainer.
         """
+        self.autocast_states = _capture_autocast_states(sentence_features)
         # Step (1): A quick embedding step without gradients/computation graphs to get all the embeddings
         reps = []
         self.random_states = []  # Copy random states to guarantee exact reproduction of the embeddings during the second forward pass, i.e. step (3)
