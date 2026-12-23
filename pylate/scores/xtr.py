@@ -131,8 +131,14 @@ class XTRScores:
 
         # Global top-k across the full Db*Dt pool.
         clubbed = scores.flatten(2, 3)  # (Qb, Qt, Db*Dt)
-        _, indices = clubbed.topk(self.k, dim=-1, sorted=False)
+        # A final training batch can contain fewer token slots than k. Retrieve
+        # all available slots rather than raising an out-of-range error.
+        _, indices = clubbed.topk(min(self.k, clubbed.shape[-1]), dim=-1, sorted=False)
         mask = torch.zeros_like(clubbed, dtype=torch.bool).scatter_(-1, indices, True)
+        if docs_mask_flat is not None:
+            # When fewer than k real tokens exist, topk can also select padding
+            # sentinels. These are never retrieved tokens and must contribute 0.
+            mask = mask & docs_mask_flat.bool().reshape(1, 1, -1)
         masked = clubbed * mask
         topk_scores_max = masked.view(Qb, Qt, Db, Dt).max(dim=-1).values  # (Qb, Qt, Db)
 
