@@ -243,6 +243,12 @@ def colbert_scores_pairwise(
     tensor([  10.,  200., 3000.])
 
     """
+    if len(queries_embeddings) != len(documents_embeddings):
+        raise ValueError(
+            "Pairwise scoring requires the same number of query and document embeddings. "
+            f"Got {len(queries_embeddings)} and {len(documents_embeddings)}."
+        )
+
     resolved = _resolve_backend(backend)
     if _try_flash(resolved, queries_embeddings, documents_embeddings):
         try:
