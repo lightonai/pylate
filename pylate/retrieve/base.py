@@ -33,7 +33,9 @@ class BaseRetriever(ABC):
 
     def retrieve(
         self,
-        queries_embeddings: list[list | np.ndarray | torch.Tensor],
+        queries_embeddings: list[list | np.ndarray | torch.Tensor]
+        | np.ndarray
+        | torch.Tensor,
         k: int = 10,
         k_token: int | None = None,
         device: str | None = None,
@@ -45,7 +47,9 @@ class BaseRetriever(ABC):
         Parameters
         ----------
         queries_embeddings
-            The queries embeddings.
+            A list of query embeddings or an array or tensor of shape
+            (num_tokens, dim) for one query or (batch_size, num_tokens, dim)
+            for a batch.
         k
             The number of documents to retrieve.
         k_token
@@ -84,7 +88,9 @@ class BaseRetriever(ABC):
                 queries_embeddings = [queries_embeddings]
 
         if device is None:
-            if queries_embeddings and isinstance(queries_embeddings[0], torch.Tensor):
+            if len(queries_embeddings) > 0 and isinstance(
+                queries_embeddings[0], torch.Tensor
+            ):
                 device = str(queries_embeddings[0].device)
             else:
                 device = "cpu"
