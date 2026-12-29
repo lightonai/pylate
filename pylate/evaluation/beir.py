@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import random
-from collections import defaultdict
 
 
 def add_duplicates(queries: list[str], scores: list[list[dict]]) -> list:
@@ -14,24 +13,19 @@ def add_duplicates(queries: list[str], scores: list[list[dict]]) -> list:
     queries
         List of queries.
     scores
-        Scores of the retrieval model.
+        Scores for distinct queries in order of first occurrence.
 
     """
-    query_counts = defaultdict(int)
-    for query in queries:
-        query_counts[query] += 1
-
-    query_to_result = {}
-    for i, query in enumerate(iterable=queries):
-        if query not in query_to_result:
-            query_to_result[query] = scores[i]
-
-    duplicated_scores = []
-    for query in queries:
-        if query in query_to_result:
-            duplicated_scores.append(query_to_result[query])
-
-    return duplicated_scores
+    # The compact result list follows the first occurrence of each query.
+    unique_queries = list(dict.fromkeys(queries))
+    if len(scores) != len(unique_queries):
+        raise ValueError(
+            f"Received {len(scores)} score lists for {len(queries)} queries "
+            f"({len(unique_queries)} distinct queries). Expected one list per "
+            "query or one per distinct query."
+        )
+    query_to_result = dict(zip(unique_queries, scores))
+    return [query_to_result[query] for query in queries]
 
 
 def load_beir(dataset_name: str, split: str = "test") -> tuple[list, list, dict]:
@@ -151,7 +145,8 @@ def evaluate(
     Parameters
     ----------
     scores
-        Scores of the retrieval model.
+        One result list per query, or one per distinct query in order of
+        first occurrence when the same query is repeated.
     qrels
         Qrels.
     queries
@@ -183,10 +178,10 @@ def evaluate(
     ... )
 
     """
-    from ranx import Qrels, Run, evaluate
-
-    if len(queries) > len(scores):
+    if len(queries) != len(scores):
         scores = add_duplicates(queries=queries, scores=scores)
+
+    from ranx import Qrels, Run, evaluate
 
     qrels = Qrels(qrels=qrels)
 
